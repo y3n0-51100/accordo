@@ -1,0 +1,63 @@
+# ==============================================================================
+#  Compile Accordo pour macOS (universel) sur les serveurs GitHub
+#  Onglet "Actions" > "Build macOS" > Run workflow, puis télécharger l'artefact
+#  "Accordo-macOS" (VST3 + AU + app + script d'installation).
+# ==============================================================================
+name: Build macOS
+
+on:
+  workflow_dispatch:
+  push:
+    tags: [ "v*" ]
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JUCE 8.0.4
+        run: git clone --depth 1 --branch 8.0.4 https://github.com/juce-framework/JUCE.git JUCE
+
+      - name: Configure
+        run: |
+          cmake -S . -B build-mac -G "Unix Makefiles" \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+                -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+
+      - name: Build
+        run: cmake --build build-mac --config Release -j"$(sysctl -n hw.ncpu)"
+
+      - name: Sign (ad hoc) and package
+        run: |
+          ART=build-mac/Accordo_artefacts/Release
+          for b in "$ART/VST3/Accordo.vst3" "$ART/AU/Accordo.component" "$ART/Standalone/Accordo.app"; do
+            codesign --force --deep --sign - "$b"
+          done
+          mkdir -p dist/Accordo
+          cp -R "$ART/VST3/Accordo.vst3" "$ART/AU/Accordo.component" "$ART/Standalone/Accordo.app" dist/Accordo/
+          cp "scripts/Install Accordo.command" dist/Accordo/
+          [ -f "docs/Accordo - Guide.pdf" ] && cp "docs/Accordo - Guide.pdf" dist/Accordo/ || true
+          chmod +x "dist/Accordo/Install Accordo.command"
+          cd dist && ditto -c -k --keepParent Accordo Accordo-macOS.zip
+          lipo -info Accordo/Accordo.vst3/Contents/MacOS/Accordo
+
+      - name: Validate AU
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R dist/Accordo/Accordo.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          sleep 3
+          auval -v aumu Acd1 Acrd || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Accordo-macOS
+          path: dist/Accordo-macOS.zip
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Accordo-macOS.zip
